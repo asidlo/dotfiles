@@ -1076,6 +1076,9 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
             @{ Task = 'copilot-plugins'; Args = @{}
                 Hint = 'May need `copilot login` first'
             }
+            @{ Task = 'copilot-providers'; Args = @{}
+                Hint = 'Fix or remove an invalid ~\.copilot\providers.json, then re-run: catalog\copilot-providers\script.ps1'
+            }
             @{ Task = 'wsl-bootstrap'; Args = @{ Distro = $Distro; WslUser = $WslUser }
                 Hint = 'Needs the WSL optional features enabled (reboot pending?)'
             }

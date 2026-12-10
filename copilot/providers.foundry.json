@@ -1,0 +1,15 @@
+{
+  "providers": [
+    {
+      "name": "foundry",
+      "type": "openai",
+      "baseUrl": "https://andrewsidlo-0312-resource.openai.azure.com/openai/v1",
+      "wireApi": "responses"
+    }
+  ],
+  "models": [
+    { "id": "gpt-6-astra", "provider": "foundry" },
+    { "id": "grok-4.7", "provider": "foundry" },
+    { "id": "gpt-5.3-codex", "provider": "foundry" }
+  ]
+}

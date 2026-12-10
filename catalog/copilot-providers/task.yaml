@@ -1,0 +1,6 @@
+$schema: "1.0"
+name: copilot-providers
+description: Merge the Microsoft Foundry model provider into Copilot CLI's providers.json.
+parameters: {}
+command: |
+  powershell -ExecutionPolicy Bypass -File script.ps1
