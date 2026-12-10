@@ -250,6 +250,7 @@ catalog tasks.
 | `windows-features` | Enable VirtualMachinePlatform, Containers, WSL, Hyper-V. | ✅ |
 | `agency` | Install the `agency` CLI via `aka.ms/InstallTool.ps1` and rehydrate PATH. | ✅ |
 | `copilot-plugins` | Ensure the GitHub Copilot CLI is present and install the `anvil` plugin. | ✅ |
+| `copilot-providers` | Merge the Microsoft Foundry model provider (`copilot\providers.foundry.json`) into `~\.copilot\providers.json`. See [Copilot CLI: Foundry models](#copilot-cli-foundry-models). | ✅ |
 | `wsl-bootstrap` | WSL distro install/config + `etc\wsl.conf` + `win32yank`. | ✅ |
 | `docker-wsl-integration` | Turn on Docker Desktop's WSL integration for the default distro and `-Distro` in `settings-store.json`. Skips with a warning if Docker Desktop has never been launched or is running. | ✅ |
 | `dev-settings` | Registry/UX tweaks: UAC, dark theme, taskbar/Start cleanup, clocks, explorer, privacy. | ✅ |
@@ -265,6 +266,21 @@ catalog tasks.
 > `anvil` is installed with `copilot plugin install burkeholland/anvil`. That form emits a *"direct plugin installs are
 > deprecated"* warning, but no marketplace currently publishes anvil, so there is no `anvil@marketplace` to switch to.
 > The warning is allow-listed so it never shows up as a failure.
+
+### Copilot CLI: Foundry models
+
+`copilot-providers` adds models deployed in Microsoft Foundry to Copilot CLI's model picker, under the `foundry`
+provider. They keep working when GitHub-hosted models are down, and they bill the Azure subscription instead of the
+Copilot subscription, but only when you pick one: `/model`, or `copilot --model foundry/grok-4.7`.
+
+- `copilot\providers.foundry.json` lists the endpoint and the deployments. To add a model, deploy it in Foundry (name
+  the deployment after the model), add it here, re-run `catalog\copilot-providers\script.ps1` and restart Copilot CLI.
+- The task **merges** this into `~\.copilot\providers.json` instead of symlinking it. Copilot CLI writes models you add
+  from `/model` into that file, API keys included, and this repo is public.
+- There is no API key. The provider's `apiKeyCommand` runs `copilot\foundry-token.ps1`, which gets an Entra token from
+  `az` (so `az login` first) and caches it until shortly before it expires.
+- On WSL and Linux, `install.sh` does the same with `bin/copilot-providers-merge` (needs `python3`) and
+  `copilot/foundry-token.sh`. `az login` there too: WSL has its own Azure CLI sign-in.
 
 ### Customizing winget packages
 

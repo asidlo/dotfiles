@@ -341,6 +341,18 @@ else
   echo "docker-config-merge: python3 not found, skipping ~/.docker/config.json"
 fi
 
+# Copilot CLI's Foundry model provider is MERGED for the same reason: Copilot
+# writes models added from /model into ~/.copilot/providers.json, API keys
+# included. Only the "foundry" provider and its models are replaced. Its token
+# comes from copilot/foundry-token.sh via `az`, so nothing secret is written.
+# Never fatal, like docker-config-merge above.
+if command -v python3 >/dev/null 2>&1; then
+  "$DOTFILES_DIR/bin/copilot-providers-merge" "$DOTFILES_DIR/copilot/providers.foundry.json" "$DOTFILES_DIR/copilot/foundry-token.sh" ||
+    echo "copilot-providers-merge: failed (exit $?), leaving ~/.copilot/providers.json untouched" >&2
+else
+  echo "copilot-providers-merge: python3 not found, skipping ~/.copilot/providers.json"
+fi
+
 # Full-environment-only configs (paired with the tools installed below).
 if [ "$MINIMAL_ENV" -eq 0 ]; then
   ln -sfnv "$DOTFILES_DIR/misc/tmux.conf" ~/.tmux.conf

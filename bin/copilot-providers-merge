@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Merge this repo's Copilot CLI model providers into ~/.copilot/providers.json.
+
+Merged, never symlinked, for the same reason as docker-config-merge: Copilot CLI
+writes models you add from /model into providers.json, API keys included, and
+this repo is public, so a symlink would put those keys in the checkout.
+
+Providers named in the fragment, and the models that use them, are replaced.
+Every other provider and model is left exactly as found. Each fragment provider
+gets an apiKeyCommand that runs <token-script> with bash, so no key is stored.
+
+Usage: copilot-providers-merge <fragment.json> <token-script> [dest.json]
+       dest defaults to ~/.copilot/providers.json
+"""
+
+import json
+import os
+import shlex
+import sys
+
+
+def main() -> int:
+    if not 3 <= len(sys.argv) <= 4:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+
+    src, token_script = sys.argv[1], sys.argv[2]
+    dest = sys.argv[3] if len(sys.argv) == 4 else os.path.expanduser("~/.copilot/providers.json")
+
+    try:
+        with open(src) as fh:
+            fragment = json.load(fh)
+    except (OSError, ValueError) as err:
+        print(f"copilot-providers-merge: cannot read source {src}: {err}", file=sys.stderr)
+        return 1
+
+    if not isinstance(fragment, dict) or not fragment.get("providers"):
+        print(f"copilot-providers-merge: {src} declares no providers", file=sys.stderr)
+        return 1
+
+    api_key_command = "bash " + shlex.quote(os.path.abspath(token_script))
+    providers = [dict(p, apiKeyCommand=api_key_command) for p in fragment["providers"]]
+    models = list(fragment.get("models") or [])
+    ours = {p["name"] for p in providers}
+
+    existing = {}
+    if os.path.exists(dest):
+        try:
+            with open(dest) as fh:
+                existing = json.load(fh)
+        except ValueError as err:
+            # Never clobber a file we cannot parse -- it may hold API keys added from /model.
+            print(f"copilot-providers-merge: {dest} is not valid JSON ({err}); leaving it alone", file=sys.stderr)
+            return 1
+        except OSError as err:
+            print(f"copilot-providers-merge: cannot read {dest}: {err}", file=sys.stderr)
+            return 1
+
+    if not isinstance(existing, dict):
+        print(f"copilot-providers-merge: {dest} is not a JSON object; leaving it alone", file=sys.stderr)
+        return 1
+
+    def keep(entry, key):
+        return not (isinstance(entry, dict) and entry.get(key) in ours)
+
+    merged = dict(existing)
+    merged["providers"] = [p for p in existing.get("providers") or [] if keep(p, "name")] + providers
+    merged["models"] = [m for m in existing.get("models") or [] if keep(m, "provider")] + models
+
+    if merged == existing:
+        print(f"copilot-providers-merge: {dest} already up to date")
+        return 0
+
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    # Write via a temp file in the same directory so an interrupted run cannot
+    # truncate a file that may hold API keys.
+    tmp = dest + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(merged, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, dest)
+
+    ids = ", ".join(f"{m.get('provider')}/{m.get('id')}" for m in models)
+    print(f"copilot-providers-merge: updated {dest} ({ids})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

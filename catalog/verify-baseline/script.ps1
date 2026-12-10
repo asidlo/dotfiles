@@ -198,6 +198,7 @@ $checks = @(
   @{ Name='agency'; Test={ Get-Command agency -ErrorAction SilentlyContinue } },
   @{ Name='copilot CLI'; Test={ Get-Command copilot -ErrorAction SilentlyContinue } },
   @{ Name='anvil plugin'; Test={ if (Get-Command copilot -ErrorAction SilentlyContinue) { & copilot plugin list 2>&1 | Select-String 'anvil' -Quiet } else { $false } } },
+  @{ Name='Copilot Foundry provider'; Test={ $p = Join-Path $HOME '.copilot\providers.json'; (Test-Path $p) -and ((Get-Content -Raw $p | ConvertFrom-Json).providers | Where-Object { $_.name -eq 'foundry' }) } },
   @{ Name='Dev-drive env vars'; Test={ Test-ArtifactMachineEnv } },
   @{ Name='Dev-drive src var'; Test={ Test-DevDriveSrcEnv } },
   @{ Name='WSL default user non-root'; Test={ Test-WslDefaultUserNonRoot } },
