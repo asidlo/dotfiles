@@ -19,7 +19,7 @@ if (-not (Get-Command copilot -ErrorAction SilentlyContinue)) {
   }
 
   Write-Host '[copilot] installing GitHub.Copilot via winget'
-  $output = & winget install --id GitHub.Copilot --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity 2>&1
+  $output = & winget install --id GitHub.Copilot --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity --silent 2>&1
   $exitCode = $LASTEXITCODE
   $output | ForEach-Object { Write-Host "[copilot] $_" }
   if ($exitCode -ne 0) {

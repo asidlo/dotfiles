@@ -8,6 +8,10 @@ repo's personal settings layered on top and the WSL side wired up automatically.
 
 ## Quick start
 
+Start with **WinGet** (App Installer), **Git** for the clone, and a writable `Q:` drive for the default paths.
+The installer creates the folders, not the Dev Drive itself. To use another drive, change the clone path and
+pass `-SrcRoot` and `-ArtifactRoot` as shown below. **WSL and Ubuntu are not prerequisites.**
+
 From an **elevated** PowerShell (Run as administrator) on Windows:
 
 ```powershell
@@ -20,13 +24,13 @@ That single command runs everything, end to end:
 
 1. Microsoft's WindowsDeveloperConfig base setup (apps, dark/distraction-free desktop, WSL + Ubuntu).
 2. The WSL "Comfort Shell" (`wsl-comfort`), including the `"Comfort Shell Dark"` Windows Terminal scheme.
-3. This repo's personal layer (winget packages, fonts, Dev Drive redirection, VS 2022, registry tweaks, symlinks).
+3. This repo's personal layer (winget packages, fonts, Dev Drive redirection, NFV toolchain, registry tweaks, symlinks).
 4. WSL provisioning: create a **non-root** user and (by default) move the distro's VHDX onto the Dev Drive.
 5. This repo's WSL-side `install.sh`, run **inside** the distro as that user, automatically.
 6. Optionally (`-InstallUpdates`, `-Restart`), every pending winget and Windows update, then a restart.
 
-On a fresh machine the WDC step may reboot (it resumes itself). If it does, just re-run `.\install.ps1` after logging
-back in — every phase is idempotent, so re-running is safe.
+On a fresh machine, WDC may reboot to enable WSL. Only WDC resumes itself. After logging back in, re-run
+`.\install.ps1` with the same options to finish the remaining phases.
 
 ## What `install.ps1` does (phases)
 
@@ -34,7 +38,7 @@ back in — every phase is idempotent, so re-running is safe.
 |------:|--------|
 | 0 | Preflight: require admin, assert `winget`, enable `winget configure`, start the transcript, and ask for everything interactive up front: the WSL password, plus an Azure DevOps sign-in when `Networking-nfv` still has to be cloned (see [Networking-nfv sign-in](#networking-nfv-sign-in)). |
 | 1 | Resolve the vendored WindowsDeveloperConfig assets under `vendor\WindowsDeveloperConfig\`. |
-| 2 | WDC base setup: `winget configure` the vendored `dev-config.winget`. |
+| 2 | WDC base setup: check WinGet's DSC executable, re-register the installed DSC app once if it cannot launch, then apply the vendored `dev-config.winget`. When Terminal settings are already symlinked, skip the two units that would overwrite the linked font and default profile. |
 | 3 | `wsl-comfort`: WSL + distro + Comfort Shell + Terminal scheme. |
 | 4 | Personal layer: the `catalog\*` tasks below (the delta on top of WDC). |
 | 5 | WSL provisioning: create the non-root user, clean stale `/root` dotfiles, move the VHDX to the Dev Drive. |
@@ -54,8 +58,8 @@ With `-Restart`, the machine restarts 60 seconds after a clean run.
 | `-ArtifactRoot <path>` | `Q:\.tools` | Dev Drive root for package caches, toolchains, the WSL VHDX and logs. |
 | `-SrcRoot <path>` | `Q:\src` | Where repos are cloned. |
 | `-NfvRepoUrl <url>` | `…/One/_git/Networking-nfv` | ADO remote for the Networking-nfv clone. |
-| `-NfvRepoPath <path>` | `<SrcRoot>\Networking-nfv` | Clone destination; also where `NFV.vsconfig` is read from. |
-| `-VsInstallPath <path>` | `…\Microsoft Visual Studio\2022\Enterprise` | VS 2022 install location (installed **side-by-side**; VS 2026 is never touched). |
+| `-NfvRepoPath <path>` | `<SrcRoot>\Networking-nfv` | Clone destination and source of VS, workload and .NET SDK requirements. |
+| `-VsInstallPath <path>` | auto-detect | Target a specific matching Enterprise installation instead of discovering it with `vswhere`. |
 | `-LogPath <path>` | `<ArtifactRoot>\logs` | Transcript + JSON ledger destination. |
 | `-MoveWslToDevDrive` | `$true` | Move the distro's `ext4.vhdx` off `C:`. Use `-MoveWslToDevDrive:$false` to opt out. |
 | `-CleanStaleRootDotfiles` | `$true` | Remove dotfile symlinks a previous root-run left under `/root`. |
@@ -66,7 +70,7 @@ With `-Restart`, the machine restarts 60 seconds after a clean run.
 | `-Restart` | off | Restart 60 seconds after the run, but only if no step failed (`shutdown /a` cancels). |
 | `-NonInteractive` | off | Never prompt; skip anything that would need input (including the Phase 0 Azure DevOps sign-in). |
 | `-SkipWdc` / `-SkipWslComfort` / `-SkipPersonal` / `-SkipWsl` | off | Skip Phase 2 / 3 / 4+8 / 5+6. |
-| `-SkipNfvClone` | off | Leave `Networking-nfv` alone: no check for the clone, no Phase 0 sign-in, and no `nfv-clone` task. |
+| `-SkipNfvClone` | off | Skip sign-in and cloning. The VS task still reads an existing checkout; without one it installs standalone VS 2022 Enterprise. |
 | `-SkipDevDriveEnv` / `-SkipVisualStudio` | off | Skip individual Phase 4 tasks. |
 
 ```powershell
@@ -130,7 +134,8 @@ when the clone is missing, runs an `nfv-sign-in` step:
    missing.
 
 The step doesn't run when the repo already exists, with `-SkipNfvClone` or `-SkipPersonal`, or with `-NonInteractive`
-(it records as `Skipped`).
+(it records as `Skipped`). The clone itself never prompts. For `-NonInteractive`, sign in before starting the run
+or use `-SkipNfvClone`.
 
 If Phases 5/6 are skipped (or WSL wasn't ready), run the WSL side by hand from inside the distro:
 
@@ -203,9 +208,21 @@ only reach **new** processes, so restart Windows Terminal — or sign out — af
 `…\.npm-global`, `…\cargo\bin` and `…\go\bin` are prepended to PATH. `TEMP`/`TMP` are deliberately **not** redirected.
 The WSL distro's `ext4.vhdx` is moved to `<ArtifactRoot>\wsl\<Distro>\` by Phase 5.
 
+### NFV toolchain
+
+Setup reads the **local checkout**, not the tip of a remote branch. `CloudBuild.json` selects the minimum
+Visual Studio Enterprise version within one major release. An NFV checkout requesting 17.14 uses VS 2022
+and `NFV.vsconfig` (or `.vsconfig` if the former is absent); 18.10 uses VS 2026 and `.vsconfig`.
+The two releases can coexist. Setup only imports components into the selected instance.
+
+`dotnet --version` runs from the checkout so the SDK resolver applies `global.json`. If resolution fails,
+setup installs that SDK major with WinGet and checks again. A newer SDK elsewhere on PATH is not sufficient.
+After switching branches, rerun `.\catalog\visualstudio\script.ps1` and `.\catalog\verify-baseline\script.ps1`
+from an elevated shell. Pass `-NfvRepoPath` to both if the checkout isn't at `Q:\src\Networking-nfv`.
+
 ### The `Networking-nfv` Terminal profile
 
-`powershell\settings.json` ships a static **Networking-nfv** profile that opens an elevated VS 2022 developer shell in
+`powershell\settings.json` ships a static **Networking-nfv** profile that opens an elevated VS developer shell in
 `%DEVDRIVE_SRC%\Networking-nfv` with the repo's dev modules already loaded. `Command Prompt` is the default profile.
 
 The profile itself carries no paths and no logic — it shells out to
@@ -217,7 +234,7 @@ are deliberate:
 - **`AddModules.ps1` is dot-sourced, never run with `-File`.** It defines shell functions (`root`, `src`), sets
   `REPOROOT`/`OUTPUTROOT` and imports a dozen modules into its *caller's* scope; under `-File` all of it would be
   discarded with the script scope, leaving a prompt with nothing loaded.
-- **`vswhere` is pinned to `[17.0,18.0)`.** A bare `-latest` would pick the side-by-side VS 18 install instead.
+- **`vswhere` follows the checkout.** Only a launchable Enterprise instance in the requested release range with MSBuild is eligible.
 - **Elevation goes through `sudo`, not `"elevate": true`.** Terminal's own `elevate` cannot put an elevated tab in an
   unelevated window, so it always spawns a *separate* window. `sudo` in inline mode keeps it as a tab — hence the
   `sudo-inline` task. The profile does **not** pass `--inline`, because sudo exits with an error when a mode is
@@ -242,10 +259,10 @@ catalog tasks.
 |------|---------|-----------------------|
 | `winget-core` | Install personal winget tooling **not** covered by WDC (Docker, Starship, eza, zoxide, fd, bat, ripgrep, Clink, fzf, Neovim, lazygit, Go, vim, AzCopy, Teams, Azure CLI, LLVM, Rustup). | ✅ |
 | `choco-fonts` | Install Meslo Nerd Font via Chocolatey (idempotent). | ✅ |
-| `modules-install` | Install `Az` & `PSDesiredStateConfiguration` PowerShell modules. | ✅ |
+| `modules-install` | Install `Az` & `PSDesiredStateConfiguration` PowerShell modules, with up to three attempts per missing module. | ✅ |
 | `devdrive-env` | Point NuGet/npm/Go/Rust/Python/vcpkg/JVM/Docker caches at the Dev Drive (machine scope). | ✅ |
 | `nfv-clone` | Clone `Networking-nfv` from ADO into `-NfvRepoPath` (no-op if already present). | ✅ |
-| `visualstudio` | Install VS 2022 Enterprise **side-by-side** with VS 2026, then apply `NFV.vsconfig`. | ✅ |
+| `visualstudio` | Resolve the NFV SDK and Enterprise release, then import and verify the checkout's VS components. | ✅ |
 | `path-llvm` | Append `C:\Program Files\LLVM\bin` to PATH if present. | ✅ |
 | `windows-features` | Enable VirtualMachinePlatform, Containers, WSL, Hyper-V. | ✅ |
 | `agency` | Install the `agency` CLI via `aka.ms/InstallTool.ps1` and rehydrate PATH. | ✅ |
@@ -255,9 +272,9 @@ catalog tasks.
 | `docker-wsl-integration` | Turn on Docker Desktop's WSL integration for the default distro and `-Distro` in `settings-store.json`. Skips with a warning if Docker Desktop has never been launched or is running. | ✅ |
 | `dev-settings` | Registry/UX tweaks: UAC, dark theme, taskbar/Start cleanup, clocks, explorer, privacy. | ✅ |
 | `sudo-inline` | Put Sudo for Windows into **inline** mode so the elevated `Networking-nfv` profile stays a tab instead of taking over a new window. | ✅ |
-| `dotfiles-links` | Symlink gitconfig, starship, clink, nvim, Terminal settings, icons. | ✅ |
+| `dotfiles-links` | Symlink gitconfig, Starship, Clink, Neovim, Terminal settings and icons. Existing files and directories are renamed to `.pre-link.bak` (numbered if needed) rather than deleted. For an existing Clink directory, only the configuration is linked so open history files stay in place. | ✅ |
 | `terminal-profiles` | Add a `settings.json` entry for every fragment profile (Ubuntu, Comfort Shell, Copilot) and every Visual Studio developer prompt (un-hiding the older instances' prompts Terminal hides), and clear Windows Terminal's `generatedProfiles` if another dynamic profile is still unlisted, so none of them get auto-hidden. | ✅ |
-| `verify-baseline` | Post-check that core tools, links, VS 2022, NFV, agency, anvil, dev-drive vars, the WSL user, the Terminal fragment profiles, the NFV profile and sudo's mode are present. | ✅ as Phase 8, after the WSL phases |
+| `verify-baseline` | Check core tools, links, NFV checkout, SDK, VS readiness and components, Azure packaging target, agency, anvil, dev-drive vars, WSL, Terminal profiles and sudo mode. | ✅ as Phase 8, after the WSL phases |
 | `winget-upgrade` | Upgrade every package `winget upgrade` lists, one at a time, holding back the packages hosting the run. | ✅ as Phase 7, with `-InstallUpdates` |
 | `windows-update` | Install the updates Windows Update would install on its own, plus an offered feature update, via the Windows Update Agent API. | ✅ as Phase 7, with `-InstallUpdates` |
 | `appx-prune` | Remove non-essential AppX packages (curated keep-list). | ❌ too destructive; run by hand |
@@ -288,6 +305,9 @@ Copilot subscription, but only when you pick one: `/model`, or `copilot --model 
 curated list. Packages already installed by WDC (Python, Node.js, Windows Terminal, PowerToys, Git, VS Code, PowerShell,
 uv, …) are intentionally left out of `winget-core`. `-DockerDataRoot <path>` sets Docker Desktop's WSL disk location on a
 fresh install. `install.ps1` passes `<ArtifactRoot>\docker\data` unless `-SkipDevDriveEnv` is set.
+If elevated WinGet rejects a user-scope portable install (`0x8A15007D`), `winget-core` retries that package once
+with `--scope machine`. Phase 2 uses the same installer for `uv` before WDC runs because the elevated WinGet DSC
+resource can't request machine scope. Other packages keep their default scope.
 
 ## Using tasks in Dev Box
 
@@ -356,6 +376,10 @@ bash scripts/wsl-interop-shims.sh
 
 It is idempotent and refuses to overwrite a non-symlink of the same name.
 
+On Ubuntu and other apt-based WSL distros without `wslu`, `scripts/agency.sh` installs a small `wslview`
+fallback in `~/.local/bin`. It passes a file or URL to Windows PowerShell as data, keeping `&` and other
+query-string characters intact. The WSL browser bridge also looks in that directory.
+
 ### Non-root WSL user
 
 `wsl-comfort` suppresses the Ubuntu OOBE, so a fresh distro has **no user other than `root`** — which is why an earlier
@@ -410,7 +434,9 @@ under a second with instructions instead of hanging for five minutes.
 | Symptom | Resolution |
 |---------|------------|
 | `winget configure` not available | Update **App Installer** from the Microsoft Store; Phase 0 also runs `winget configure --enable`. |
+| WDC fails on `Microsoft.Windows/Registry` with DSC 3.3 | [microsoft/winget-cli#6770](https://github.com/microsoft/winget-cli/issues/6770): with WinGet before 1.31, Phase 2 uses a SHA-256-verified DSC 3.2.3 archive cached under `<ArtifactRoot>\wdc`. It temporarily enables `ConfigurationProcessorPath` if needed and restores the previous setting in `finally`. To retry only WDC, run `.\install.ps1 -NonInteractive -SkipPersonal -SkipWsl -SkipWslComfort`. |
 | WDC step rebooted | Log back in and re-run `.\install.ps1`. |
+| "The Windows Subsystem for Linux is not installed" before Phase 1 | Older versions called the Windows `wsl.exe` stub to look up a user before installing WSL. Preflight now checks for a registered distro first. Leave WDC enabled for first-time setup. |
 | WDC step paused on an *"existing NVM for Windows installation was detected"* dialog | NVM for Windows 2.0.0's installer shows that prompt even when silent. Phase 2 now answers **Yes** automatically; if it still appears (e.g. running `winget configure` by hand), click **Yes**. |
 | `wdc-base-setup` shows **Warning**: *"WDC NodeJS unit tried to install OpenJS.NodeJS.LTS … over the newer Node.js …"* | A newer Node.js MSI is already installed (e.g. via nvm), winget doesn't match it to `OpenJS.NodeJS.LTS`, and the LTS MSI won't downgrade it (1603, "A later version of Node.js is already installed"). This is harmless and Node is present. It only counts as a warning when `NodeJS` is the *only* failed unit. To silence it, uninstall the standalone "Node.js" entry and let nvm manage Node. |
 | A step failed | Read the summary table at the end of the run; each failure lists captured output and a remediation hint. Full detail is in `<ArtifactRoot>\logs\install-<stamp>.log`. |
@@ -420,8 +446,9 @@ under a second with instructions instead of hanging for five minutes.
 | Settings still offers *Windows 11, version …* after `-InstallUpdates` | Fixed: that **Download & install** offer is an optional installation, and `windows-update` used to search only for regular ones. Run `catalog\windows-update\script.ps1 -ListOnly` to see what it finds now. If `windows-update` warns that the feature update was *left for after the restart*, restart, then re-run it. |
 | `nfv-sign-in` failed (or `nfv-clone` shows *"Phase 0 nfv-sign-in failed"*) | Run `git ls-remote <NfvRepoUrl> HEAD` and complete the GCM sign-in, then re-run `install.ps1`. Pass `-SkipNfvClone` if you don't need the repo on this machine. |
 | `nfv-clone` failed on auth | Sign in to Git Credential Manager, then `git clone <NfvRepoUrl> <NfvRepoPath>` by hand, or re-run `install.ps1`. |
-| `visualstudio` skipped the `--config` step | `NFV.vsconfig` wasn't found — fix `nfv-clone` first, then re-run. |
-| VS 2026 changed unexpectedly | It shouldn't: the task scopes vswhere to `[17.0,18.0)` and only ever modifies the 2022 install path. |
+| `visualstudio` can't read the NFV manifests | Check `nfv-clone` and the checkout's `CloudBuild.json`, `global.json` and VS configuration. Use `-SkipVisualStudio` to omit toolchain setup and verification. |
+| Visual Studio reports a restart or missing components | Restart after installer exit `3010`, then rerun setup. Check `%TEMP%\dd_installer_*.log` for component IDs unavailable on your architecture; a successful import can still omit them. |
+| `NFV Azure packaging` is missing | The App Gateway project imports `Microsoft.WindowsAzure.targets` from Azure Cloud Services tools. If unavailable for this VS release or architecture, use a supported build environment. The SDK alone doesn't supply this import. |
 | Phase 5/6 skipped ("distro not ready") | Ensure the distro exists (`wsl -l -v`), then re-run `.\install.ps1` or run `install.sh` by hand inside WSL. |
 | Dotfiles landed in `/root` | An older run had no non-root user. Re-run `install.ps1`; Phase 5 creates the user and cleans the stale `/root` links. |
 | VHDX move failed | Free space on the target drive, or `-MoveWslToDevDrive:$false` to leave it on `C:`. |

@@ -8,7 +8,7 @@ parameters:
     required: false
   VsInstallPath:
     type: string
-    description: Visual Studio install path fallback when vswhere is unavailable.
+    description: Optional path for the matching Enterprise instance.
     required: false
   NfvRepoPath:
     type: string

@@ -8,8 +8,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Get-WslDistros {
-  if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return @() }
-  return @(& wsl.exe --list --quiet 2>$null | ForEach-Object { ($_.Trim() -replace "`0", '') } | Where-Object { $_ })
+  # Calling the inbox wsl.exe stub before installation can prompt or fail.
+  Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
+    ForEach-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DistributionName } |
+    Where-Object { $_ }
 }
 
 function ConvertTo-WslPath {
@@ -36,7 +38,8 @@ foreach ($f in $features) {
 $installed = Get-WslDistros
 if ($installed -notcontains $Distro) {
   Write-Host "[wsl] Installing distro: $Distro"
-  wsl.exe --install -d $Distro
+  wsl.exe --install -d $Distro --no-launch
+  if ($LASTEXITCODE -notin 0, 1641, 3010) { throw "[wsl] Failed to install $Distro (exit $LASTEXITCODE)" }
   Write-Host '[wsl] Distro installation initiated. A reboot may be required.'
   $installed = Get-WslDistros
 }

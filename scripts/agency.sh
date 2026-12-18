@@ -26,55 +26,6 @@ is_wsl() {
 	return 1
 }
 
-install_wslview_from_upstream_apt() {
-	local codename
-
-	codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
-	if [ -z "$codename" ]; then
-		echo "Cannot determine distro codename for upstream wslu apt repo." >&2
-		return 1
-	fi
-
-	echo "Trying upstream wslu apt repository for $codename..."
-	sudo apt-get install -y gnupg2 apt-transport-https wget ca-certificates || return 1
-	sudo mkdir -p /etc/apt/keyrings
-	wget -O - https://pkg.wslutiliti.es/public.key | sudo gpg --batch --yes -o /etc/apt/keyrings/wslu-archive-keyring.gpg --dearmor || return 1
-	echo "deb [signed-by=/etc/apt/keyrings/wslu-archive-keyring.gpg] https://pkg.wslutiliti.es/debian $codename main" | sudo tee /etc/apt/sources.list.d/wslu.list >/dev/null
-
-	if sudo apt-get update && sudo apt-get install -y wslu; then
-		return 0
-	fi
-
-	sudo rm -f /etc/apt/sources.list.d/wslu.list
-	sudo apt-get update || true
-	return 1
-}
-
-install_wslview_from_github_release() {
-	local cache_dir
-	local deb_url
-	local deb_file
-
-	echo "Trying wslu .deb from GitHub releases..."
-	cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/wslu"
-	mkdir -p "$cache_dir"
-
-	deb_url=$(curl -fsSL https://api.github.com/repos/wslutilities/wslu/releases?per_page=30 |
-		grep -E '"browser_download_url": ".*\.deb"' |
-		head -n 1 |
-		sed -E 's/.*"([^"]+)".*/\1/')
-
-	if [ -z "$deb_url" ]; then
-		echo "No .deb asset found in recent wslutilities/wslu GitHub releases." >&2
-		return 1
-	fi
-
-	deb_file="$cache_dir/$(basename "$deb_url")"
-	curl -fsSL -o "$deb_file" "$deb_url" || return 1
-	sudo dpkg -i "$deb_file" || sudo apt-get -f install -y
-	command -v wslview >/dev/null 2>&1
-}
-
 install_wslview() {
 	if command -v wslview >/dev/null 2>&1; then
 		echo "wslview is already installed."
@@ -93,14 +44,16 @@ install_wslview() {
 	echo "Installing wslu (provides wslview)..."
 	case "$ID" in
 	ubuntu | debian | linuxmint | pop)
-		if sudo apt-get update && sudo apt-get install -y wslu; then
+		if sudo apt-get update && apt-cache show wslu >/dev/null 2>&1 && sudo apt-get install -y wslu; then
 			return 0
 		fi
-		if install_wslview_from_upstream_apt; then
-			return 0
-		fi
-		if install_wslview_from_github_release; then
-			return 0
+		# wslu was discontinued. Its former apt key and GitHub releases are gone.
+		local shim="$HOME/.local/bin/wslview"
+		if command -v powershell.exe >/dev/null 2>&1 && [ ! -e "$shim" ] && [ ! -L "$shim" ]; then
+			if mkdir -p "$HOME/.local/bin" && install -m 755 "$SCRIPT_DIR/wslview.sh" "$shim"; then
+				echo "Installed the PowerShell wslview fallback at $shim."
+				return 0
+			fi
 		fi
 		;;
 	fedora | rhel | centos)
@@ -184,14 +137,14 @@ ensure_libicu() {
 # cmd.exe is off $PATH and the installer dies with Win32Exception(2) ->
 # "Error obtaining access token" -> "Authentication failed, please try again."
 ensure_interop_shims() {
-	if command -v cmd.exe >/dev/null 2>&1; then
+	export PATH="$HOME/.local/bin:$PATH"
+	if command -v cmd.exe >/dev/null 2>&1 && command -v powershell.exe >/dev/null 2>&1; then
 		return 0
 	fi
 
 	if [ -r "$SCRIPT_DIR/wsl-interop-shims.sh" ]; then
-		echo "cmd.exe is not on PATH; restoring Windows interop shims..."
+		echo "Restoring Windows interop shims..."
 		bash "$SCRIPT_DIR/wsl-interop-shims.sh" || true
-		export PATH="$HOME/.local/bin:$PATH"
 	fi
 
 	if ! command -v cmd.exe >/dev/null 2>&1; then
@@ -258,8 +211,8 @@ has_controlling_terminal() {
 }
 
 if is_wsl; then
-	install_wslview
 	ensure_interop_shims
+	install_wslview
 fi
 
 ensure_libicu

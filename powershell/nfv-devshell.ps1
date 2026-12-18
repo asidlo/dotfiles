@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Enter a Visual Studio 2022 developer shell for Networking-nfv and load the
+  Enter the Visual Studio developer shell requested by Networking-nfv and load the
   repo's dev modules.
 
 .DESCRIPTION
@@ -26,30 +26,30 @@
 param(
   [string]$SrcRoot = $(if ($env:DEVDRIVE_SRC) { $env:DEVDRIVE_SRC } else { 'Q:\src' }),
   [string]$RepoPath,
-  # Pins the developer shell to VS 2022. A bare -latest would pick a newer
-  # side-by-side install; this repo installs VS 2022 for NFV specifically.
-  [string]$VsVersionRange = '[17.0,18.0)'
+  [string]$VsVersionRange
 )
 
 if (-not $RepoPath) { $RepoPath = Join-Path $SrcRoot 'Networking-nfv' }
-
-$vsPath = $null
-# Join-Path throws on a null root rather than returning null, and this script
-# must never throw: the profile runs -NoExit, so a terminating error here would
-# skip the repo/AddModules work below and leave a bare prompt.
-$programFilesX86 = ${env:ProgramFiles(x86)}
-if (-not $programFilesX86) { $programFilesX86 = $env:ProgramFiles }
-if ($programFilesX86) {
-  $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'
-  if (Test-Path -LiteralPath $vswhere) {
-    $vsPath = @(& $vswhere -latest -products * -version $VsVersionRange -property installationPath 2>$null |
-        Where-Object { $_ }) | Select-Object -First 1
-  }
+if (-not (Test-Path -LiteralPath $RepoPath)) {
+  Write-Warning "[nfv] repo not found: $RepoPath -- run catalog\nfv-clone\script.ps1"
+  return
 }
 
-if (-not $vsPath) {
-  Write-Warning "[nfv] Visual Studio $VsVersionRange not found; continuing without the developer shell."
-} else {
+$vsPath = $null
+try {
+  $vsPath = & {
+    $ErrorActionPreference = 'Stop'
+    . "$PSScriptRoot\..\scripts\nfv-toolchain.ps1"
+    if (-not $VsVersionRange) { $VsVersionRange = (Get-NfvToolchain $RepoPath).Range }
+    $instance = Get-NfvVisualStudio $VsVersionRange -ReadyOnly
+    if (-not $instance) { throw "No launchable Visual Studio Enterprise $VsVersionRange with MSBuild. Check setup and pending restarts." }
+    $instance.installationPath
+  }
+} catch {
+  Write-Warning "[nfv] $($_.Exception.Message) Continuing without the developer shell."
+}
+
+if ($vsPath) {
   $devShell = Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
   if (-not (Test-Path -LiteralPath $devShell)) {
     Write-Warning "[nfv] developer shell module missing: $devShell"
@@ -67,10 +67,6 @@ if (-not $vsPath) {
   }
 }
 
-if (-not (Test-Path -LiteralPath $RepoPath)) {
-  Write-Warning "[nfv] repo not found: $RepoPath -- run catalog\nfv-clone\script.ps1"
-  return
-}
 Set-Location -LiteralPath $RepoPath
 
 $addModules = Join-Path $RepoPath 'AddModules.ps1'

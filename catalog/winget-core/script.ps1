@@ -79,6 +79,12 @@ function Install-WingetPackage {
   }
   $output = & winget @wingetArgs 2>&1
   $exit = $LASTEXITCODE
+  # 0x8A15007D: elevated WinGet cannot install a user-scope portable package.
+  if ($exit -eq -1978335107 -and $Source -eq 'winget') {
+    Write-Host "[winget] $Id requires machine scope when elevated; retrying with --scope machine"
+    $output = & winget @wingetArgs --scope machine 2>&1
+    $exit = $LASTEXITCODE
+  }
   $result = Get-WingetResult -ExitCode $exit
   $fatal = ($result -eq 'Failed') -and (-not $TolerateFailure)
   return [PSCustomObject]@{ Package = $Id; Source = $Source; Result = $result; Exit = $exit; Output = @($output); Fatal = $fatal }

@@ -29,7 +29,16 @@ RUNDLL32.EXE user32.dll,UpdatePerUserSystemParameters ,1 ,True
 # Taskbar elements
 Set-ItemProperty -Path HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search -Name SearchBoxTaskbarMode -Value 0 -Type Dword -Force
 Set-ItemProperty -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced -Name TaskbarMn -Value 0 -Force
-try { New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft' -Name 'Dsh' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' -Name 'AllowNewsAndInterests' -Value 0 -Force } catch { Write-Host "[dev-settings] skipped: Widgets policy not applied ($($_.Exception.Message))" }
+$widgetsKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'
+try {
+    # New-Item -Force can replace the existing key, including the policy WDC just set.
+    if (-not (Test-Path -LiteralPath $widgetsKey)) { New-Item -Path $widgetsKey | Out-Null }
+    if ((Get-Item -LiteralPath $widgetsKey).GetValue('AllowNewsAndInterests') -ne 0) {
+        Set-ItemProperty -LiteralPath $widgetsKey -Name AllowNewsAndInterests -Value 0 -Type DWord
+    }
+} catch {
+    Write-Warning "[dev-settings] Widgets policy not applied: $($_.Exception.Message)"
+}
 try { Get-AppxPackage -Name 'MicrosoftWindows.Client.WebExperience' | Remove-AppxPackage -ErrorAction SilentlyContinue } catch { Write-Warning 'Widgets Appx removal failed.' }
 Set-ItemProperty -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced -Name Start_Layout -Value 1 -Force
 

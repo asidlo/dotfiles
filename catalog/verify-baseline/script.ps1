@@ -1,7 +1,7 @@
 param(
   [string]$ArtifactRoot = 'Q:\.tools',
   [string]$SrcRoot = 'Q:\src',
-  [string]$VsInstallPath = 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise',
+  [string]$VsInstallPath,
   [string]$NfvRepoPath = 'Q:\src\Networking-nfv',
   [string]$Distro = 'Ubuntu',
   # Check names the caller deliberately opted out of (e.g. -SkipVisualStudio).
@@ -9,21 +9,11 @@ param(
   [string[]]$SkipChecks = @()
 )
 $ErrorActionPreference = 'Continue'
+. "$PSScriptRoot\..\..\scripts\nfv-toolchain.ps1"
 
 $machinePath = [Environment]::GetEnvironmentVariable('Path','Machine')
 $userPath = [Environment]::GetEnvironmentVariable('Path','User')
 $env:Path = (@($machinePath, $userPath) | Where-Object { $_ }) -join ';'
-
-function Test-VS2022Enterprise {
-  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-  if (Test-Path $vswhere) {
-    # -all matters here: after `setup.exe modify` returns 3010 the instance is
-    # flagged incomplete/reboot-required, and plain vswhere hides it entirely.
-    $paths = @(& $vswhere -products * -version '[17.0,18.0)' -prerelease -all -property installationPath 2>$null | Where-Object { $_ })
-    if ($paths | Where-Object { Test-Path (Join-Path $_ 'Common7\IDE\devenv.exe') }) { return $true }
-  }
-  return (Test-Path (Join-Path $VsInstallPath 'Common7\IDE\devenv.exe'))
-}
 
 function Test-ArtifactMachineEnv {
   $names = @('NUGET_PACKAGES','npm_config_cache','GOPATH','CARGO_HOME')
@@ -181,6 +171,28 @@ function Test-SudoInlineMode {
   return ((& $sudo.Source config 2>&1 | Out-String) -match 'Inline')
 }
 
+$toolchain = $instance = $azureTarget = $null
+$vsError = $null
+if ($SkipChecks -notcontains 'Visual Studio Enterprise') {
+  try {
+    $toolchain = Get-NfvToolchain $NfvRepoPath -AllowMissingRepo:($SkipChecks -contains 'Networking-nfv repo')
+    $instance = Get-NfvVisualStudio $toolchain.Range $VsInstallPath
+    if (-not $instance) {
+      $vsError = "Enterprise $($toolchain.Range) not found. Run catalog\visualstudio\script.ps1."
+    } elseif ($instance.isRebootRequired) {
+      $vsError = "Restart Windows to finish installation at $($instance.installationPath), then rerun setup."
+    } elseif (-not $instance.isComplete -or -not $instance.isLaunchable) {
+      $vsError = "Repair the incomplete installation at $($instance.installationPath)."
+    }
+    if ($instance -and $toolchain.Sdk) { $azureTarget = Get-NfvAzureTarget $toolchain $instance }
+  } catch {
+    $vsError = $_.Exception.Message
+  }
+}
+if (-not $toolchain.Sdk) { $SkipChecks += 'NFV .NET SDK' }
+if (-not $instance -or -not $toolchain.ConfigPath) { $SkipChecks += 'NFV VS components' }
+if (-not $azureTarget) { $SkipChecks += 'NFV Azure packaging' }
+
 $checks = @(
   @{ Name='Docker'; Test={ Get-Command docker -ErrorAction SilentlyContinue } },
   @{ Name='Neovim'; Test={ Get-Command nvim -ErrorAction SilentlyContinue } },
@@ -192,9 +204,27 @@ $checks = @(
   @{ Name='Meslo Nerd Font'; Test={ (Get-ChildItem "$env:WINDIR\Fonts" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Meslo' }) } },
   @{ Name='Gitconfig link'; Test={ Test-Path "$env:HOMEDRIVE$env:HOMEPATH\.gitconfig" } },
   @{ Name='Starship config'; Test={ Test-Path "$env:HOMEDRIVE$env:HOMEPATH\.config\starship.toml" } },
-  @{ Name='VS 2022 Enterprise'; Test={ Test-VS2022Enterprise } },
+  @{ Name='Visual Studio Enterprise'; Test={ if ($vsError) { throw $vsError }; $true } },
   @{ Name='Networking-nfv repo'; Test={ Test-Path (Join-Path $NfvRepoPath '.git') } },
-  @{ Name='NFV.vsconfig present'; Test={ Test-Path (Join-Path $NfvRepoPath 'NFV.vsconfig') } },
+  @{ Name='NFV .NET SDK'; Test={
+    $sdk = Get-NfvSdkVersion $toolchain
+    if (-not $sdk) { throw "dotnet --version in '$NfvRepoPath' could not resolve SDK $($toolchain.Sdk) from global.json." }
+    Write-Host "[verify] NFV selected .NET SDK $sdk"
+    $true
+  } },
+  @{ Name='NFV VS components'; Test={
+    $absent = @(Get-MissingNfvComponents $toolchain $instance)
+    if ($absent.Count) {
+      throw "$($absent.Count) of $($toolchain.Components.Count) missing from $($instance.installationPath). Check installer logs and architecture support: $($absent -join ', ')"
+    }
+    $true
+  } },
+  @{ Name='NFV Azure packaging'; Test={
+    if (-not (Test-Path -LiteralPath $azureTarget -PathType Leaf)) {
+      throw "App Gateway requires '$azureTarget'. Check Azure Cloud Services build tools support for this VS release and architecture."
+    }
+    $true
+  } },
   @{ Name='agency'; Test={ Get-Command agency -ErrorAction SilentlyContinue } },
   @{ Name='copilot CLI'; Test={ Get-Command copilot -ErrorAction SilentlyContinue } },
   @{ Name='anvil plugin'; Test={ if (Get-Command copilot -ErrorAction SilentlyContinue) { & copilot plugin list 2>&1 | Select-String 'anvil' -Quiet } else { $false } } },
@@ -211,8 +241,14 @@ $results = foreach ($c in $checks) {
   if ($SkipChecks -contains $c.Name) {
     [PSCustomObject]@{ Item = $c.Name; Present = $true; Status = 'Skipped' }
   } else {
-    $present = [bool](& $c.Test)
-    [PSCustomObject]@{ Item = $c.Name; Present = $present; Status = $(if ($present) { 'Present' } else { 'MISSING' }) }
+    $detail = ''
+    try {
+      $present = [bool](& $c.Test)
+    } catch {
+      $present = $false
+      $detail = ": $($_.Exception.Message)"
+    }
+    [PSCustomObject]@{ Item = $c.Name; Present = $present; Status = $(if ($present) { 'Present' } else { 'MISSING' }); Detail = $detail }
   }
 }
 $results | Format-Table Item, Status -AutoSize | Out-String | Write-Host
@@ -224,6 +260,6 @@ if ($missing.Count -eq 0) {
   # Write-Output, not Write-Host: install.ps1's run summary only shows what
   # reaches the pipeline, so Write-Host left it with a bare "exited with code 1".
   Write-Output '[verify] Missing items:'
-  $missing | ForEach-Object { Write-Output " - $($_.Item)" }
+  $missing | ForEach-Object { Write-Output " - $($_.Item)$($_.Detail)" }
   exit 1
 }

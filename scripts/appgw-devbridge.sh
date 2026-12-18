@@ -71,6 +71,7 @@ SHIM
 chmod +x "$BRIDGE_DIR/appgw-winbrowser" 2>/dev/null || true
 
 # --- host listener is WSL-only; skip inside containers / non-WSL -------------
+export PATH="$HOME/.local/bin:$PATH"
 if [ -f /.dockerenv ] || ! command -v wslview >/dev/null 2>&1; then
   echo "appgw-devbridge: shim written to $BRIDGE_DIR/appgw-winbrowser (host listener skipped: not a WSL host)."
   exit 0
@@ -166,6 +167,7 @@ After=default.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 $BRIDGE_DIR/url-opener.py
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment=APPGW_URL_OPENER_PORT=$PORT
 Restart=on-failure
 RestartSec=2

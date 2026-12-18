@@ -76,12 +76,12 @@
   Azure DevOps remote for the Networking-nfv repository.
 
 .PARAMETER NfvRepoPath
-  Clone destination for Networking-nfv. Also where NFV.vsconfig is read from.
+  Clone destination for Networking-nfv and source of the VS and SDK requirements.
   Default: "<SrcRoot>\Networking-nfv".
 
 .PARAMETER VsInstallPath
-  Install location for Visual Studio 2022 Enterprise. Installed side-by-side
-  with any newer Visual Studio; the newer install is never modified.
+  Optional path for the Enterprise installation required by the NFV checkout.
+  By default, discover the matching release side-by-side with other VS versions.
 
 .PARAMETER LogPath
   Directory for the run transcript and JSON ledger. Default: "<ArtifactRoot>\logs".
@@ -201,7 +201,7 @@ param(
     [string]$SrcRoot = 'Q:\src',
     [string]$NfvRepoUrl = 'https://msazure.visualstudio.com/One/_git/Networking-nfv',
     [string]$NfvRepoPath = (Join-Path $SrcRoot 'Networking-nfv'),
-    [string]$VsInstallPath = 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise',
+    [string]$VsInstallPath,
     [string]$LogPath = (Join-Path $ArtifactRoot 'logs'),
     [bool]$MoveWslToDevDrive = $true,
     [bool]$CleanStaleRootDotfiles = $true,
@@ -282,7 +282,7 @@ function Get-StatusColor([string]$Status) {
     2. The error stream (2>)   -> merged into the pipeline and collected
     3. $LASTEXITCODE           -> read after the call
 
-  Non-terminating errors are recorded as 'Warning' rather than 'Failed' because
+  Warnings and non-terminating errors are recorded as 'Warning' rather than 'Failed' because
   plenty of well-behaved native tools (git, dism, winget) write progress to
   stderr. Only a throw, or a non-zero exit on a step marked -ExitCodeIsContract,
   is a real failure.
@@ -301,7 +301,7 @@ function Invoke-Step {
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $captured = New-Object System.Collections.Generic.List[string]
-    $errorLines = New-Object System.Collections.Generic.List[string]
+    $warningLines = New-Object System.Collections.Generic.List[string]
     $status = 'Ok'
     $message = ''
     $global:LASTEXITCODE = 0
@@ -315,12 +315,13 @@ function Invoke-Step {
             if ($_ -is [System.Management.Automation.ErrorRecord]) {
                 $line = "$($_.Exception.Message)".TrimEnd()
                 if ($line) {
-                    $errorLines.Add($line)
+                    $warningLines.Add($line)
                     $captured.Add("ERROR: $line")
                     Write-Host "    ! $line" -ForegroundColor Red
                 }
             } elseif ($_ -is [System.Management.Automation.WarningRecord]) {
                 $line = "$($_.Message)".TrimEnd()
+                $warningLines.Add($line)
                 $captured.Add("WARNING: $line")
                 Write-Host "    ~ $line" -ForegroundColor Yellow
             } else {
@@ -345,9 +346,9 @@ function Invoke-Step {
         if ($ExitCodeIsContract -and $exit -ne 0) {
             $status = 'Failed'
             $message = "exited with code $exit"
-        } elseif ($errorLines.Count -gt 0) {
+        } elseif ($warningLines.Count -gt 0) {
             $status = 'Warning'
-            $message = $errorLines[0]
+            $message = $warningLines[0]
         }
     }
 
@@ -522,7 +523,19 @@ function Get-WslDistroRegistration([string]$Name) {
     Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
         ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
         Where-Object { $_.DistributionName -eq $Name } |
-        Select-Object -First 1
+        Select-Object -First 1 -Wait
+}
+
+function Invoke-WslProbe([string[]]$Arguments) {
+    # Windows ships a wsl.exe stub even before WSL is installed. Don't start it.
+    if (-not (Get-WslDistroRegistration $Distro) -or -not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return }
+
+    # Windows PowerShell 5.1 otherwise treats stderr as fatal even with 2>$null.
+    $ErrorActionPreference = 'Continue'
+    $output = @(& wsl.exe -d $Distro @Arguments 2>$null)
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($code -eq 0) { $output }
 }
 
 <#
@@ -564,11 +577,8 @@ function Set-WslTempSudo {
   True when $Distro exists and can run a command as root.
 #>
 function Test-WslDistroReady {
-    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $false }
-    $probe = (& wsl.exe -d $Distro -u root -- echo __WSL_OK__ 2>$null)
-    $ok = ($LASTEXITCODE -eq 0 -and "$probe" -match '__WSL_OK__')
-    $global:LASTEXITCODE = 0
-    return $ok
+    $probe = Invoke-WslProbe @('-u', 'root', '--', 'echo', '__WSL_OK__')
+    return ("$probe" -match '__WSL_OK__')
 }
 
 <#
@@ -599,10 +609,7 @@ function Grant-WslTempSudo {
                 -Message "distro '$Distro' not ready yet; Phase 6 grants it instead"
             return
         }
-        $null = (& wsl.exe -d $Distro -u root -- id -u $WslUser 2>$null)
-        $userReady = ($LASTEXITCODE -eq 0)
-        $global:LASTEXITCODE = 0
-        if (-not $userReady) {
+        if (-not (Invoke-WslProbe @('-u', 'root', '--', 'id', '-u', $WslUser))) {
             Add-Result -Phase $Phase -Task 'wsl-sudo-temp' -Status 'Skipped' `
                 -Message "user '$WslUser' does not exist yet; Phase 6 grants it instead"
             return
@@ -858,20 +865,9 @@ https://github.com/microsoft/winget-cli/releases/latest), then re-run this scrip
     # etc/wsl.conf pins one) adopt it rather than creating a second, competing
     # account. An explicit -WslUser always wins. Done before the banner so the
     # reported name -- and the password prompt below -- reference the real user.
-    if (-not $SkipWsl -and -not $PSBoundParameters.ContainsKey('WslUser') -and (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-        # wsl.exe prints its own errors (e.g. "There is no distribution with the
-        # supplied name." on a fresh machine, before Phase 3 creates the distro)
-        # to *stdout* as UTF-16LE, so 2>$null does not hide them. Trust the output
-        # only on exit 0, and only if it is a real Linux user name: adopting that
-        # error text once made every later `wsl -u` call fail, because its NUL
-        # bytes truncate the command line (`getpwnam("T)`).
-        $whoamiOut = @(& wsl.exe -d $Distro -- whoami 2>$null)
-        $whoamiOk = ($LASTEXITCODE -eq 0)
-        $global:LASTEXITCODE = 0
-        $existingUser = ''
-        if ($whoamiOk) {
-            $existingUser = "$($whoamiOut | Where-Object { "$_".Trim() } | Select-Object -First 1)".Trim()
-        }
+    if (-not $SkipWsl -and -not $PSBoundParameters.ContainsKey('WslUser')) {
+        $whoamiOut = Invoke-WslProbe @('--', 'whoami')
+        $existingUser = "$($whoamiOut | Where-Object { "$_".Trim() } | Select-Object -First 1)".Trim()
         if ($existingUser -and $existingUser -ne 'root' -and $existingUser -ne $WslUser) {
             if ($existingUser -cmatch $LinuxUserPattern) {
                 Write-Info "Adopting '$Distro' existing default user '$existingUser' (pass -WslUser to override)"
@@ -913,10 +909,10 @@ https://github.com/microsoft/winget-cli/releases/latest), then re-run this scrip
     }
 
     Invoke-Step -Phase '0' -Task 'winget-configure-enable' -Hint 'Run: winget configure --enable' -Action {
-        winget configure --enable 2>&1 | Out-Null
+        # WinGet requires --enable to stand alone. Close stdin instead of adding a prompt flag.
+        $null | winget configure --enable 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Write-Warning "'winget configure --enable' returned exit $LASTEXITCODE (continuing)."
-            $global:LASTEXITCODE = 0
         } else {
             Write-Host '[winget] configure enabled'
         }
@@ -951,10 +947,9 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
         Write-Info 'On a fresh machine this may reboot (WDC resumes itself via RunOnce);'
         Write-Info 'if it does, just re-run install.ps1 afterwards.'
         Invoke-Step -Phase '2' -Task 'wdc-base-setup' -ExitCodeIsContract `
-            -Hint "Re-run: winget configure --file `"$wdcConfig`" --accept-configuration-agreements" -Action {
-            # Flags mirror WindowsDeveloperConfig's own apply-configuration.ps1.
-            # NOTE: --accept-package-agreements is NOT valid on `winget configure`;
-            # package consent flows through --accept-configuration-agreements.
+            -Hint 'Re-run: .\install.ps1 -SkipPersonal -SkipWsl -SkipWslComfort -NonInteractive' -Action {
+            # WDC's elevated UV unit cannot request machine scope for a portable install.
+            & "$repoRoot\catalog\winget-core\script.ps1" -Packages 'astral-sh.uv'
             $dialogWatcher = Start-DialogAutoConfirm
             $wdcOutput = New-Object System.Collections.Generic.List[string]
             $wdcExit = 0
@@ -962,7 +957,7 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
                 # Pass every record straight through (so it still streams and
                 # Invoke-Step still sees stderr as errors) while keeping a copy
                 # to work out which units failed.
-                winget configure --file $wdcConfig --accept-configuration-agreements --disable-interactivity 2>&1 |
+                & "$repoRoot\scripts\invoke-wdc.ps1" -ConfigFile $wdcConfig -ArtifactRoot $ArtifactRoot 2>&1 |
                     ForEach-Object { $wdcOutput.Add("$_"); $_ }
                 $wdcExit = $LASTEXITCODE
             } finally {
@@ -1061,8 +1056,8 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
                 Hint = "Sign in to Git Credential Manager, then: git clone $NfvRepoUrl `"$NfvRepoPath`""
             }
             @{ Task = 'visualstudio'; Skip = $SkipVisualStudio
-                Args = @{ VsInstallPath = $VsInstallPath; VsConfigPath = (Join-Path $NfvRepoPath 'NFV.vsconfig') }
-                Hint = 'Re-run: catalog\visualstudio\script.ps1 (needs nfv-clone to have produced NFV.vsconfig)'
+                Args = @{ VsInstallPath = $VsInstallPath; NfvRepoPath = $NfvRepoPath; AllowMissingRepo = $SkipNfvClone }
+                Hint = "Check the NFV checkout and installer log, then re-run: catalog\visualstudio\script.ps1 -NfvRepoPath '$NfvRepoPath'"
             }
             @{ Task = 'path-llvm'; Args = @{}
                 Hint = 'LLVM must be installed by winget-core first'
@@ -1136,6 +1131,7 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
     }
 
     # --- Phase 5: WSL provisioning -----------------------------------------
+    $script:DistroReady = $false
     if ($SkipWsl) {
         Write-Phase '5' 'WSL provisioning [SKIPPED -SkipWsl]'
         Add-Result -Phase '5' -Task 'wsl-provisioning' -Status 'Skipped' -Message '-SkipWsl'
@@ -1147,20 +1143,14 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
     } else {
         Write-Phase '5' "WSL provisioning (user, dev-drive move, cleanup) in '$Distro'"
 
-        $script:DistroReady = $false
         Invoke-Step -Phase '5' -Task 'wsl-distro-probe' -Hint "Run: wsl --install -d $Distro" -Action {
-            $probe = (& wsl.exe -d $Distro -u root -- echo __WSL_OK__ 2>$null)
-            if ($LASTEXITCODE -ne 0 -or ("$probe" -notmatch '__WSL_OK__')) {
-                $global:LASTEXITCODE = 0
+            if (-not (Test-WslDistroReady)) {
                 throw "WSL distro '$Distro' is not ready (a reboot may be pending, or it is still initialising)."
             }
-            $global:LASTEXITCODE = 0
             Write-Host "[wsl] '$Distro' is registered and responding"
             $script:DistroReady = $true
         }
-        $distroReady = [bool]$script:DistroReady
-
-        if ($distroReady) {
+        if ($script:DistroReady) {
             # -- 5a. non-root default user ----------------------------------
             Invoke-Step -Phase '5' -Task 'wsl-user' -Hint "Inside the distro run: sudo useradd -m -s /bin/zsh -G sudo $WslUser" -Action {
                 $provisionWin = Join-Path $repoRoot 'scripts\wsl-provision-user.sh'
@@ -1272,10 +1262,10 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
         Write-Phase '6' 'WSL install.sh [SKIPPED -SkipWsl]'
         Add-Result -Phase '6' -Task 'wsl-clone-dotfiles' -Status 'Skipped' -Message '-SkipWsl'
         Add-Result -Phase '6' -Task 'wsl-install-sh' -Status 'Skipped' -Message '-SkipWsl'
-    } elseif (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
+    } elseif (-not $script:DistroReady) {
         Write-Phase '6' 'WSL install.sh'
-        Add-Result -Phase '6' -Task 'wsl-clone-dotfiles' -Status 'Skipped' -Message 'wsl.exe not found'
-        Add-Result -Phase '6' -Task 'wsl-install-sh' -Status 'Skipped' -Message 'wsl.exe not found'
+        Add-Result -Phase '6' -Task 'wsl-clone-dotfiles' -Status 'Skipped' -Message "distro '$Distro' not ready in Phase 5"
+        Add-Result -Phase '6' -Task 'wsl-install-sh' -Status 'Skipped' -Message "distro '$Distro' not ready in Phase 5"
     } else {
         Write-Phase '6' "WSL install.sh (inside '$Distro' as '$WslUser')"
 
@@ -1391,8 +1381,8 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
         # Anything the caller opted out of must not be reported as a missing
         # baseline item, or an intentional -Skip turns into a false failure.
         $verifySkips = @()
-        if ($SkipVisualStudio) { $verifySkips += 'VS 2022 Enterprise', 'NFV.vsconfig present' }
-        if ($SkipNfvClone) { $verifySkips += 'Networking-nfv repo', 'NFV.vsconfig present' }
+        if ($SkipVisualStudio) { $verifySkips += 'Visual Studio Enterprise', 'NFV .NET SDK', 'NFV VS components', 'NFV Azure packaging' }
+        if ($SkipNfvClone) { $verifySkips += 'Networking-nfv repo' }
         if ($SkipDevDriveEnv) { $verifySkips += 'Dev-drive env vars', 'Dev-drive src var' }
         if ($SkipWsl) { $verifySkips += 'WSL default user non-root', 'WSL VHDX off C:' }
         if (-not $MoveWslToDevDrive) { $verifySkips += 'WSL VHDX off C:' }
@@ -1402,7 +1392,7 @@ Restore it per vendor\WindowsDeveloperConfig\PROVENANCE.md, then re-run.
         $verifyArgs = @{ ArtifactRoot = $ArtifactRoot; SrcRoot = $SrcRoot; VsInstallPath = $VsInstallPath; NfvRepoPath = $NfvRepoPath; Distro = $Distro; SkipChecks = $verifySkips }
         Update-SessionPath
         Invoke-Step -Phase '8' -Task 'verify-baseline' -ExitCodeIsContract `
-            -Hint 'Missing items above were not installed; check the earlier task failures' -Action {
+            -Hint 'Resolve the items above, then recheck with catalog\verify-baseline\script.ps1.' -Action {
             & $verifyScript @verifyArgs
         }
     }

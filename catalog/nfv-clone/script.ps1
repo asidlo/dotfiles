@@ -28,8 +28,15 @@ $parent = Split-Path -Parent $RepoPath
 New-Item -ItemType Directory -Force -Path $parent | Out-Null
 
 Write-Host "[nfv] cloning $RepoUrl -> $RepoPath"
-$output = & git clone $RepoUrl $RepoPath 2>&1
-$exitCode = $LASTEXITCODE
+# Phase 0 handles interactive sign-in. Never open a credential prompt mid-install.
+$oldPrompt = $env:GIT_TERMINAL_PROMPT
+try {
+  $env:GIT_TERMINAL_PROMPT = '0'
+  $output = & git -c credential.interactive=never clone $RepoUrl $RepoPath 2>&1
+  $exitCode = $LASTEXITCODE
+} finally {
+  $env:GIT_TERMINAL_PROMPT = $oldPrompt
+}
 if ($exitCode -eq 0) {
   $output | ForEach-Object { Write-Host "[nfv] $_" }
   return
