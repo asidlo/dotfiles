@@ -103,6 +103,13 @@
 [credential]
   helper = manager
   useHttpPath = true
+# Let system Git resolve its own GCM instead of using the one bundled with Copilot.
+[credential "https://dev.azure.com"]
+  helper =
+  helper = !'C:\\Program Files\\Git\\cmd\\git.exe' credential-manager
+[credential "https://msazure.visualstudio.com"]
+  helper =
+  helper = !'C:\\Program Files\\Git\\cmd\\git.exe' credential-manager
 [credential "azrepos:org/msazure"]
   azureAuthority = https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47
 	username = andrewsidlo@microsoft.com
