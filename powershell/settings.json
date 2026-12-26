@@ -252,16 +252,6 @@
                 "source": "Windows.Terminal.Azure"
             },
             {
-                "commandline": "wsl.exe -- az vm start --resource-group azure-jump-box --name ajb-vm-20220518 --subscription b85d32d2-bdbe-4bff-808a-c04ebde9c08b && ssh asidlo@ajb.eastus.cloudapp.azure.com -i ~/.ssh/id_rsa",
-                "guid": "{523a600a-2166-4f9a-b688-2525d0e760a4}",
-                "hidden": false,
-                "icon": "%USERPROFILE%\\Pictures\\icons\\tux.png",
-                "name": "Azure Jump Box",
-                "padding": "0,0,-4,0",
-                "scrollbarState": "hidden",
-                "startingDirectory": "%USERPROFILE%"
-            },
-            {
                 "guid": "{a9c27c43-681e-501a-a1ba-160ed41bd310}",
                 "hidden": false,
                 "name": "Developer Command Prompt for VS 2022",
